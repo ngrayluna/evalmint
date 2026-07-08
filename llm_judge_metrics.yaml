@@ -153,6 +153,31 @@ categorical_metrics:
       no_sources_provided:
         description: "No sources or links were provided for assessment."
 
+  response_link_source_match:
+    type: enum
+    required: true
+    description: >
+      Whether documentation links in the response match the sources supplied to
+      the agent after URL canonicalization.
+    values:
+      all_response_links_match_sources:
+        description: >
+          Every documentation link in the response matches a supplied source.
+      some_response_links_match_sources:
+        description: >
+          At least one response link matches a supplied source, but at least one
+          response link does not.
+      no_response_links_match_sources:
+        description: >
+          The response includes documentation links, but none match the supplied
+          sources.
+      response_has_links_not_in_sources:
+        description: >
+          The response includes one or more documentation links that were not in
+          the supplied sources.
+      no_response_links:
+        description: "The response does not include documentation links."
+
   primary_failure_mode:
     type: enum
     required: true
@@ -238,6 +263,42 @@ objective_count_metrics:
           True if the response includes the primary doc but omits a useful
           supporting doc.
 
+  source_url_validity:
+    type: object
+    required: true
+    description: >
+      Deterministic URL hygiene counts for supplied sources before semantic
+      judging. Partial URLs should be canonicalized with the configured docs
+      base URL before comparing sources to response links.
+    fields:
+      source_url_count:
+        type: integer
+        minimum: 0
+      valid_source_url_count:
+        type: integer
+        minimum: 0
+        description: >
+          Count of supplied source URLs that are already absolute and valid, or
+          become valid after canonicalization.
+      partial_source_url_count:
+        type: integer
+        minimum: 0
+        description: >
+          Count of supplied source URLs that are relative paths, such as
+          "/models/reports/create-a-report".
+      malformed_source_url_count:
+        type: integer
+        minimum: 0
+        description: >
+          Count of supplied source URLs that cannot be interpreted as either an
+          absolute URL or a relative docs path.
+      canonicalization_failed_count:
+        type: integer
+        minimum: 0
+        description: >
+          Count of partial source URLs that could not be converted into valid
+          canonical documentation URLs.
+
 binary_flags:
   hallucinated_or_unsupported_claim:
     type: boolean
@@ -322,6 +383,7 @@ judge_output_schema:
   version_sensitivity: enum
   response_actionability: enum
   citation_alignment: enum
+  response_link_source_match: enum
   primary_failure_mode: enum
   claim_support:
     total_factual_claims: integer
@@ -336,6 +398,12 @@ judge_output_schema:
     malformed_or_dead_link_count: integer
     missing_primary_doc: boolean
     missing_secondary_doc: boolean
+  source_url_validity:
+    source_url_count: integer
+    valid_source_url_count: integer
+    partial_source_url_count: integer
+    malformed_source_url_count: integer
+    canonicalization_failed_count: integer
   binary_flags:
     hallucinated_or_unsupported_claim: boolean
     contradicted_by_sources: boolean
