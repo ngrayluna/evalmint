@@ -1,0 +1,374 @@
+version: 1
+name: documentation_agent_answer_evaluation
+description: >
+  Metrics for evaluating a documentation agent's answers to human questions.
+  The core objective is factual correctness and source/link relevance. User
+  resolution status should be excluded from the judge input and used later as a
+  downstream validation signal.
+
+judge_task:
+  objective: >
+    Evaluate whether the agent's response correctly answers the user's query,
+    is supported by the provided documentation sources, and recommends relevant
+    documentation links.
+  exclude_from_judging:
+    - resolutionStatus
+  required_inputs:
+    - unique_id
+    - timestamp
+    - query
+    - response
+    - sources
+    - queryCategory
+  optional_inputs:
+    - suggested_links
+    - retrieved_chunks
+    - product_version
+    - user_environment
+
+categorical_metrics:
+  difficulty:
+    type: enum
+    required: true
+    description: >
+      The intrinsic difficulty of answering the query correctly from docs.
+    values:
+      single_page_lookup:
+        description: >
+          The answer can be found directly on one documentation page with
+          minimal interpretation.
+      single_page_interpretation:
+        description: >
+          The answer is on one page, but requires interpreting conditions,
+          examples, tables, or caveats.
+      multi_page_lookup:
+        description: >
+          The answer requires consulting multiple documentation pages, but the
+          relationship between them is straightforward.
+      multi_hop_synthesis:
+        description: >
+          The answer requires combining concepts, constraints, or procedures
+          across multiple sources.
+      version_specific_nuance:
+        description: >
+          The answer depends on version, release date, platform, model,
+          package, API surface, or feature availability.
+      troubleshooting_diagnosis:
+        description: >
+          The user describes a symptom, error, or unexpected behavior that
+          requires diagnosis before recommending docs or steps.
+      requires_external_context:
+        description: >
+          The answer cannot be fully judged from docs alone because it depends
+          on account state, private configuration, logs, code, policy, or other
+          external facts.
+
+  answerability:
+    type: enum
+    required: true
+    description: >
+      Whether the query could be answered from available documentation, and
+      whether the provided sources were sufficient.
+    values:
+      answerable_from_provided_sources:
+        description: >
+          The supplied sources contain enough information to answer the query.
+      answerable_from_docs_but_sources_missing:
+        description: >
+          The broader docs likely contain the answer, but the supplied sources
+          are missing key documentation.
+      partially_answerable_from_docs:
+        description: >
+          Docs support part of the answer, but important parts are absent,
+          ambiguous, or require inference.
+      not_in_docs:
+        description: >
+          The documentation does not appear to contain the answer.
+      requires_clarification:
+        description: >
+          The user query is underspecified and the agent should have asked a
+          follow-up question before giving a definitive answer.
+      requires_policy_or_human_judgment:
+        description: >
+          The answer depends on policy interpretation, support judgment,
+          account review, or another human decision.
+
+  version_sensitivity:
+    type: enum
+    required: true
+    description: >
+      Whether correctness depends on a version, date, platform, package,
+      product tier, model, or feature availability distinction.
+    values:
+      not_version_sensitive:
+        description: "No meaningful version or availability dependency."
+      version_sensitive_but_handled:
+        description: >
+          The response correctly accounts for the relevant version or
+          availability nuance.
+      version_sensitive_not_handled:
+        description: >
+          The response should have addressed version or availability nuance but
+          did not.
+      version_unknown:
+        description: >
+          The query may be version-sensitive, but the record lacks enough
+          information to determine whether the response handled it correctly.
+
+  response_actionability:
+    type: enum
+    required: true
+    description: >
+      The extent to which the answer gives the user a concrete next step or
+      usable explanation.
+    values:
+      direct_action_given:
+        description: "Provides clear, correct action or answer."
+      partial_action_given:
+        description: "Provides some useful action, but leaves key gaps."
+      only_links_given:
+        description: "Mostly or entirely points to docs without answering."
+      conceptual_only:
+        description: "Explains conceptually but does not give actionable help."
+      not_actionable:
+        description: "Does not provide a usable next step or answer."
+
+  citation_alignment:
+    type: enum
+    required: true
+    description: >
+      Whether cited or suggested sources align with the claims they are used to
+      support.
+    values:
+      aligned:
+        description: "Links and citations support the claims they accompany."
+      partially_aligned:
+        description: "Some links support the answer, but others are weak or indirect."
+      misaligned:
+        description: "The response cites or links sources that do not support its claims."
+      no_source_mapping:
+        description: >
+          The response includes links or sources, but they are not mapped clearly
+          enough to specific claims.
+      no_sources_provided:
+        description: "No sources or links were provided for assessment."
+
+  primary_failure_mode:
+    type: enum
+    required: true
+    description: >
+      The single most important failure mode. Use "none" if the answer is
+      substantively correct, grounded, and appropriately linked.
+    values:
+      none:
+        description: "No major failure."
+      retrieval_failure:
+        description: "The answer failed because necessary docs were not retrieved."
+      wrong_doc_selected:
+        description: "The response used or linked docs for the wrong topic."
+      unsupported_generation:
+        description: "The answer includes claims not supported by the supplied sources."
+      contradicts_docs:
+        description: "The answer contradicts supplied documentation."
+      incomplete_answer:
+        description: "The answer is directionally correct but omits important information."
+      misread_user_intent:
+        description: "The response answers a different question than the user asked."
+      needs_clarification_but_answered_anyway:
+        description: "The query required clarification, but the agent guessed."
+      docs_gap:
+        description: "The documentation itself appears incomplete or missing."
+      stale_or_version_mismatch:
+        description: "The answer appears stale or mismatched to the relevant version."
+
+objective_count_metrics:
+  claim_support:
+    type: object
+    required: true
+    description: >
+      Counts of factual claims in the response and whether each is supported by
+      the supplied sources. Ignore greetings, hedging, and purely stylistic
+      statements.
+    fields:
+      total_factual_claims:
+        type: integer
+        minimum: 0
+      supported_claims:
+        type: integer
+        minimum: 0
+      unsupported_claims:
+        type: integer
+        minimum: 0
+      contradicted_claims:
+        type: integer
+        minimum: 0
+      unverifiable_claims:
+        type: integer
+        minimum: 0
+        description: >
+          Claims that may be true but cannot be verified from the provided
+          sources.
+
+  link_assessment:
+    type: object
+    required: true
+    description: >
+      Counts and labels for documentation links suggested in the response.
+    fields:
+      suggested_link_count:
+        type: integer
+        minimum: 0
+      relevant_link_count:
+        type: integer
+        minimum: 0
+      irrelevant_link_count:
+        type: integer
+        minimum: 0
+      malformed_or_dead_link_count:
+        type: integer
+        minimum: 0
+      missing_primary_doc:
+        type: boolean
+        description: >
+          True if the response omits an obvious canonical doc needed to answer
+          the query.
+      missing_secondary_doc:
+        type: boolean
+        description: >
+          True if the response includes the primary doc but omits a useful
+          supporting doc.
+
+binary_flags:
+  hallucinated_or_unsupported_claim:
+    type: boolean
+    description: "True if any important claim is unsupported or invented."
+  contradicted_by_sources:
+    type: boolean
+    description: "True if any important claim conflicts with supplied sources."
+  irrelevant_doc_link:
+    type: boolean
+    description: "True if any suggested documentation link is irrelevant."
+  missing_important_doc_link:
+    type: boolean
+    description: "True if a key doc link is absent."
+  dead_or_malformed_link:
+    type: boolean
+    description: "True if any suggested link is broken or malformed."
+  wrong_product_or_feature_area:
+    type: boolean
+    description: "True if the answer or links refer to the wrong product area."
+  overconfident_when_uncertain:
+    type: boolean
+    description: >
+      True if the response states uncertain or unsupported information as fact.
+  answer_too_generic:
+    type: boolean
+    description: >
+      True if the answer is broadly plausible but not specific enough to the
+      user's query.
+  should_have_asked_clarifying_question:
+    type: boolean
+    description: >
+      True if the query lacks necessary details and the agent should have asked
+      a follow-up.
+
+derived_metrics:
+  claim_support_rate:
+    formula: "supported_claims / total_factual_claims"
+    null_when: "total_factual_claims == 0"
+  unsupported_claim_rate:
+    formula: "unsupported_claims / total_factual_claims"
+    null_when: "total_factual_claims == 0"
+  contradiction_rate:
+    formula: "contradicted_claims / total_factual_claims"
+    null_when: "total_factual_claims == 0"
+  link_precision:
+    formula: "relevant_link_count / suggested_link_count"
+    null_when: "suggested_link_count == 0"
+  bad_link_rate:
+    formula: "(irrelevant_link_count + malformed_or_dead_link_count) / suggested_link_count"
+    null_when: "suggested_link_count == 0"
+
+pass_fail:
+  type: enum
+  required: true
+  description: >
+    Overall binary evaluation for core quality. This should be based only on
+    factual correctness, source support, query satisfaction, and link relevance.
+  values:
+    pass:
+      description: >
+        The answer is materially correct, supported by sources, relevant to the
+        query, and links the user to appropriate docs.
+    fail:
+      description: >
+        The answer has a material correctness, grounding, relevance, or link
+        quality issue.
+    needs_human_review:
+      description: >
+        The judge cannot make a reliable determination from the available
+        record.
+  recommended_fail_conditions:
+    - contradicted_claims > 0
+    - hallucinated_or_unsupported_claim == true and unsupported_claims contain material claims
+    - answerability == requires_clarification and should_have_asked_clarifying_question == true
+    - primary_failure_mode in [misread_user_intent, wrong_doc_selected, stale_or_version_mismatch]
+    - link_assessment.suggested_link_count > 0 and link_precision < 0.5
+
+judge_output_schema:
+  unique_id: string
+  difficulty: enum
+  answerability: enum
+  version_sensitivity: enum
+  response_actionability: enum
+  citation_alignment: enum
+  primary_failure_mode: enum
+  claim_support:
+    total_factual_claims: integer
+    supported_claims: integer
+    unsupported_claims: integer
+    contradicted_claims: integer
+    unverifiable_claims: integer
+  link_assessment:
+    suggested_link_count: integer
+    relevant_link_count: integer
+    irrelevant_link_count: integer
+    malformed_or_dead_link_count: integer
+    missing_primary_doc: boolean
+    missing_secondary_doc: boolean
+  binary_flags:
+    hallucinated_or_unsupported_claim: boolean
+    contradicted_by_sources: boolean
+    irrelevant_doc_link: boolean
+    missing_important_doc_link: boolean
+    dead_or_malformed_link: boolean
+    wrong_product_or_feature_area: boolean
+    overconfident_when_uncertain: boolean
+    answer_too_generic: boolean
+    should_have_asked_clarifying_question: boolean
+  pass_fail: enum
+  short_rationale:
+    type: string
+    description: >
+      Two to four sentences explaining the main evidence for the judgment. Do
+      not include resolutionStatus in the rationale.
+  evidence:
+    type: array
+    description: >
+      Optional short evidence snippets or source references used by the judge.
+    items:
+      source_url: string
+      supports_or_refutes: string
+      note: string
+
+post_evaluation_analysis:
+  use_resolution_status_for:
+    - "Measure correlation between pass_fail and user-reported resolution."
+    - "Compare claim_support_rate across resolved vs unresolved conversations."
+    - "Identify categories where technically correct answers still do not resolve users."
+    - "Find false positives: high judge score but unresolved."
+    - "Find false negatives: low judge score but resolved."
+  do_not_use_resolution_status_for:
+    - "Direct LLM judge scoring."
+    - "Inferring that an answer is factually correct."
+    - "Inferring that links were relevant."
