@@ -171,10 +171,6 @@ categorical_metrics:
         description: >
           The response includes documentation links, but none match the supplied
           sources.
-      response_has_links_not_in_sources:
-        description: >
-          The response includes one or more documentation links that were not in
-          the supplied sources.
       no_response_links:
         description: "The response does not include documentation links."
 

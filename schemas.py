@@ -1,6 +1,7 @@
 from enum import Enum
 from pydantic import BaseModel, Field
 
+
 class Difficulty(str, Enum):
     single_page_lookup = "single_page_lookup"
     single_page_interpretation = "single_page_interpretation"
@@ -10,6 +11,7 @@ class Difficulty(str, Enum):
     troubleshooting_diagnosis = "troubleshooting_diagnosis"
     requires_external_context = "requires_external_context"
 
+
 class Answerability(str, Enum):
     answerable_from_provided_sources = "answerable_from_provided_sources"
     answerable_from_docs_but_sources_missing = "answerable_from_docs_but_sources_missing"
@@ -18,11 +20,13 @@ class Answerability(str, Enum):
     requires_clarification = "requires_clarification"
     requires_policy_or_human_judgment = "requires_policy_or_human_judgment"
 
+
 class VersionSensitivity(str, Enum):
     not_version_sensitive = "not_version_sensitive"
     version_sensitive_but_handled = "version_sensitive_but_handled"
     version_sensitive_not_handled = "version_sensitive_not_handled"
     version_unknown = "version_unknown"
+
 
 class ResponseActionability(str, Enum):
     direct_action_given = "direct_action_given"
@@ -31,6 +35,7 @@ class ResponseActionability(str, Enum):
     conceptual_only = "conceptual_only"
     not_actionable = "not_actionable"
 
+
 class CitationAlignment(str, Enum):
     aligned = "aligned"
     partially_aligned = "partially_aligned"
@@ -38,11 +43,13 @@ class CitationAlignment(str, Enum):
     no_source_mapping = "no_source_mapping"
     no_sources_provided = "no_sources_provided"
 
+
 class ResponseLinkSourceMatch(str, Enum):
     all_response_links_match_sources = "all_response_links_match_sources"
     some_response_links_match_sources = "some_response_links_match_sources"
     no_response_links_match_sources = "no_response_links_match_sources"
     no_response_links = "no_response_links"
+
 
 class PrimaryFailureMode(str, Enum):
     none = "none"
@@ -56,59 +63,225 @@ class PrimaryFailureMode(str, Enum):
     docs_gap = "docs_gap"
     stale_or_version_mismatch = "stale_or_version_mismatch"
 
+
 class ClaimSupport(BaseModel):
-    total_factual_claims: int = Field(ge=0)
-    supported_claims: int = Field(ge=0)
-    unsupported_claims: int = Field(ge=0)
-    contradicted_claims: int = Field(ge=0)
-    unverifiable_claims: int = Field(ge=0)
+    total_factual_claims: int = Field(
+        ge=0,
+        description=(
+            "Number of factual claims in the response. Ignore greetings, "
+            "hedging, and purely stylistic statements."
+        ),
+    )
+    supported_claims: int = Field(
+        ge=0,
+        description="Number of factual claims directly supported by the provided sources.",
+    )
+    unsupported_claims: int = Field(
+        ge=0,
+        description="Number of factual claims not supported by the provided sources.",
+    )
+    contradicted_claims: int = Field(
+        ge=0,
+        description="Number of factual claims that conflict with the provided sources.",
+    )
+    unverifiable_claims: int = Field(
+        ge=0,
+        description=(
+            "Number of claims that may be true but cannot be verified from the "
+            "provided sources."
+        ),
+    )
+
 
 class LinkAssessment(BaseModel):
-    suggested_link_count: int = Field(ge=0)
-    relevant_link_count: int = Field(ge=0)
-    irrelevant_link_count: int = Field(ge=0)
-    malformed_or_dead_link_count: int = Field(ge=0)
-    missing_primary_doc: bool
-    missing_secondary_doc: bool
+    suggested_link_count: int = Field(
+        ge=0,
+        description="Number of documentation links suggested in the response.",
+    )
+    relevant_link_count: int = Field(
+        ge=0,
+        description="Number of suggested documentation links relevant to the user's query.",
+    )
+    irrelevant_link_count: int = Field(
+        ge=0,
+        description=(
+            "Number of suggested documentation links that are not relevant to "
+            "the user's query."
+        ),
+    )
+    malformed_or_dead_link_count: int = Field(
+        ge=0,
+        description="Number of suggested links that are malformed, invalid, or unavailable.",
+    )
+    missing_primary_doc: bool = Field(
+        description=(
+            "True if the response omits an obvious canonical doc needed to "
+            "answer the query."
+        ),
+    )
+    missing_secondary_doc: bool = Field(
+        description=(
+            "True if the response includes the primary doc but omits a useful "
+            "supporting doc."
+        ),
+    )
+
 
 class SourceUrlValidity(BaseModel):
-    source_url_count: int = Field(ge=0)
-    valid_source_url_count: int = Field(ge=0)
-    partial_source_url_count: int = Field(ge=0)
-    malformed_source_url_count: int = Field(ge=0)
-    canonicalization_failed_count: int = Field(ge=0)
+    source_url_count: int = Field(
+        ge=0,
+        description="Total number of source URLs supplied with the answer record.",
+    )
+    valid_source_url_count: int = Field(
+        ge=0,
+        description=(
+            "Number of supplied source URLs that are already absolute and valid, "
+            "or become valid after canonicalization."
+        ),
+    )
+    partial_source_url_count: int = Field(
+        ge=0,
+        description=(
+            "Number of supplied source URLs that are relative docs paths, such "
+            "as '/models/reports/create-a-report'."
+        ),
+    )
+    malformed_source_url_count: int = Field(
+        ge=0,
+        description=(
+            "Number of supplied source URLs that cannot be interpreted as either "
+            "an absolute URL or a relative docs path."
+        ),
+    )
+    canonicalization_failed_count: int = Field(
+        ge=0,
+        description=(
+            "Number of partial source URLs that could not be converted into "
+            "valid canonical documentation URLs."
+        ),
+    )
+
 
 class BinaryFlags(BaseModel):
-    hallucinated_or_unsupported_claim: bool
-    contradicted_by_sources: bool
-    irrelevant_doc_link: bool
-    missing_important_doc_link: bool
-    dead_or_malformed_link: bool
-    wrong_product_or_feature_area: bool
-    overconfident_when_uncertain: bool
-    answer_too_generic: bool
-    should_have_asked_clarifying_question: bool
+    hallucinated_or_unsupported_claim: bool = Field(
+        description="True if any important claim is unsupported or invented.",
+    )
+    contradicted_by_sources: bool = Field(
+        description="True if any important claim conflicts with the provided sources.",
+    )
+    irrelevant_doc_link: bool = Field(
+        description="True if any suggested documentation link is irrelevant.",
+    )
+    missing_important_doc_link: bool = Field(
+        description="True if a key documentation link is absent.",
+    )
+    dead_or_malformed_link: bool = Field(
+        description="True if any suggested link is broken, unavailable, or malformed.",
+    )
+    wrong_product_or_feature_area: bool = Field(
+        description="True if the answer or links refer to the wrong product or feature area.",
+    )
+    overconfident_when_uncertain: bool = Field(
+        description=(
+            "True if the response states uncertain, unsupported, or unverifiable "
+            "information as fact."
+        ),
+    )
+    answer_too_generic: bool = Field(
+        description=(
+            "True if the answer is broadly plausible but not specific enough to "
+            "the user's query."
+        ),
+    )
+    should_have_asked_clarifying_question: bool = Field(
+        description=(
+            "True if the query lacks necessary details and the agent should have "
+            "asked a follow-up before answering."
+        ),
+    )
+
 
 class PassFail(str, Enum):
     pass_ = "pass"
     fail = "fail"
     needs_human_review = "needs_human_review"
 
-class ShortRationale(str):
-    rationale: str = Field(min_length=1, max_length=500, description="A short rationale for the evaluation result.")
-    
+
 class DocumentationJudgeOutput(BaseModel):
-    unique_id: str
-    difficulty: Difficulty
-    answerability: Answerability
-    version_sensitivity: VersionSensitivity
-    response_actionability: ResponseActionability
-    citation_alignment: CitationAlignment
-    response_link_source_match: ResponseLinkSourceMatch
-    primary_failure_mode: PrimaryFailureMode
-    claim_support: ClaimSupport
-    link_assessment: LinkAssessment
-    source_url_validity: SourceUrlValidity
-    binary_flags: BinaryFlags
-    pass_fail: PassFail
-    short_rationale: ShortRationale
+    unique_id: str = Field(
+        description="The unique ID of the evaluated answer record.",
+    )
+    difficulty: Difficulty = Field(
+        description="Intrinsic difficulty of answering the query correctly from documentation.",
+    )
+    answerability: Answerability = Field(
+        description=(
+            "Whether the query can be answered from the provided sources, broader "
+            "documentation, or requires clarification or human judgment."
+        ),
+    )
+    version_sensitivity: VersionSensitivity = Field(
+        description=(
+            "Whether correctness depends on version, date, platform, package, "
+            "model, product tier, or feature availability."
+        ),
+    )
+    response_actionability: ResponseActionability = Field(
+        description=(
+            "How directly the response gives the user a usable answer, "
+            "explanation, or next step."
+        ),
+    )
+    citation_alignment: CitationAlignment = Field(
+        description=(
+            "Whether cited or suggested sources support the claims they are used "
+            "to support."
+        ),
+    )
+    response_link_source_match: ResponseLinkSourceMatch = Field(
+        description=(
+            "Whether documentation links in the response match the supplied "
+            "sources after URL canonicalization."
+        ),
+    )
+    primary_failure_mode: PrimaryFailureMode = Field(
+        description=(
+            "The single most important failure mode. Use 'none' if the answer is "
+            "substantively correct, grounded, and appropriately linked."
+        ),
+    )
+    claim_support: ClaimSupport = Field(
+        description=(
+            "Counts of factual claims and whether they are supported, unsupported, "
+            "contradicted, or unverifiable."
+        ),
+    )
+    link_assessment: LinkAssessment = Field(
+        description=(
+            "Counts and quality assessment for documentation links suggested in "
+            "the response."
+        ),
+    )
+    source_url_validity: SourceUrlValidity = Field(
+        description=(
+            "Deterministic URL hygiene counts for supplied sources before "
+            "semantic judging."
+        ),
+    )
+    binary_flags: BinaryFlags = Field(
+        description="Boolean indicators for common answer and citation failure patterns.",
+    )
+    pass_fail: PassFail = Field(
+        description=(
+            "Overall core-quality judgment based only on factual correctness, "
+            "source support, query satisfaction, and link relevance."
+        ),
+    )
+    short_rationale: str = Field(
+        min_length=1,
+        max_length=1000,
+        description=(
+            "Two to four sentences explaining the judgment using evidence from "
+            "the query, response, and sources. Do not use resolutionStatus."
+        ),
+    )
