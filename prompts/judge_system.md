@@ -33,3 +33,5 @@ A response should fail for unsupported claims only when the unsupported claim is
 Use requires_external_context only when correctness depends on private account state, logs, user configuration, or runtime environment. Do not use it merely because the query describes a timeout or performance issue.
 
 Set should_have_asked_clarifying_question=true only when the missing information prevents a useful answer. Do not set it true if the response can provide generally applicable troubleshooting guidance.
+
+Source excerpts may be fetched from English equivalents of localized documentation pages for evaluation. Use the excerpt content as evidence, but do not treat a localized original URL as a link error if an English evaluation URL was used.

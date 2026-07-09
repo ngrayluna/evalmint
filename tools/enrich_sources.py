@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse, urlunparse
 
 import requests
 
@@ -41,6 +42,7 @@ DEFAULT_CACHE_PATH = PROJECT_ROOT / ".cache" / "docs_pages.json"
 DEFAULT_TIMEOUT_SECONDS = 15
 DEFAULT_MAX_EXCERPT_CHARS = 8000
 DEFAULT_USER_AGENT = "EvalMintDocsJudge/0.1"
+LOCALIZED_DOCS_PREFIXES = {"fr", "ja", "ko"}
 
 SKIP_TAGS = {"script", "style", "noscript", "svg", "canvas", "nav", "footer", "header"}
 BLOCK_TAGS = {
@@ -222,6 +224,41 @@ def extract_readable_text(page_html: str) -> tuple[str | None, str]:
     return extractor.title, extractor.text
 
 
+def evaluation_url_for_source(url: str) -> dict[str, Any]:
+    """Return the English docs URL to use for evaluation, preserving provenance."""
+    parsed = urlparse(url)
+    path_parts = [part for part in parsed.path.split("/") if part]
+
+    if path_parts and path_parts[0] in LOCALIZED_DOCS_PREFIXES:
+        locale = path_parts[0]
+        rewritten_path = "/" + "/".join(path_parts[1:])
+        if parsed.path.endswith("/") and rewritten_path != "/":
+            rewritten_path += "/"
+        evaluation_url = urlunparse(
+            (
+                parsed.scheme,
+                parsed.netloc,
+                rewritten_path or "/",
+                parsed.params,
+                parsed.query,
+                parsed.fragment,
+            )
+        )
+        return {
+            "evaluation_url": evaluation_url,
+            "source_locale": locale,
+            "locale_rewritten_for_evaluation": True,
+            "original_canonical_url": url,
+        }
+
+    return {
+        "evaluation_url": url,
+        "source_locale": "en",
+        "locale_rewritten_for_evaluation": False,
+        "original_canonical_url": url,
+    }
+
+
 def fetch_page(
     url: str,
     *,
@@ -374,11 +411,23 @@ def content_fetch_metadata(
     *,
     excerpt: str | None,
     strategy: str,
+    original_canonical_url: str | None = None,
+    evaluation_url: str | None = None,
+    source_locale: str | None = None,
+    locale_rewritten_for_evaluation: bool = False,
+    evaluation_fetch_fallback_to_original: bool = False,
+    attempted_evaluation_url: str | None = None,
 ) -> dict[str, Any]:
     if not page_record:
         return {
             "status": "skipped",
             "error": "missing_or_invalid_url",
+            "original_canonical_url": original_canonical_url,
+            "evaluation_url": evaluation_url,
+            "source_locale": source_locale,
+            "locale_rewritten_for_evaluation": locale_rewritten_for_evaluation,
+            "evaluation_fetch_fallback_to_original": evaluation_fetch_fallback_to_original,
+            "attempted_evaluation_url": attempted_evaluation_url,
             "excerpt_strategy": strategy,
             "excerpt_char_count": 0,
         }
@@ -387,6 +436,13 @@ def content_fetch_metadata(
         "status": page_record.get("status"),
         "http_status": page_record.get("http_status"),
         "final_url": page_record.get("final_url"),
+        "fetched_url": page_record.get("url"),
+        "original_canonical_url": original_canonical_url,
+        "evaluation_url": evaluation_url,
+        "source_locale": source_locale,
+        "locale_rewritten_for_evaluation": locale_rewritten_for_evaluation,
+        "evaluation_fetch_fallback_to_original": evaluation_fetch_fallback_to_original,
+        "attempted_evaluation_url": attempted_evaluation_url,
         "fetched_at": page_record.get("fetched_at"),
         "text_sha256": page_record.get("text_sha256"),
         "error": page_record.get("error"),
@@ -446,6 +502,8 @@ def enrich_record(
         "fetch_ok": 0,
         "fetch_errors": 0,
         "excerpts_attached": 0,
+        "locale_rewrites": 0,
+        "locale_fallbacks_to_original": 0,
         "skipped_sources": 0,
     }
 
@@ -465,8 +523,21 @@ def enrich_record(
             enriched_sources.append(enriched_source)
             continue
 
+        evaluation = evaluation_url_for_source(url)
+        evaluation_url = evaluation["evaluation_url"]
+        source_locale = evaluation["source_locale"]
+        locale_rewritten = evaluation["locale_rewritten_for_evaluation"]
+        original_canonical_url = evaluation["original_canonical_url"]
+        if locale_rewritten:
+            stats["locale_rewrites"] += 1
+
+        enriched_source["evaluation_url"] = evaluation_url
+        enriched_source["source_locale"] = source_locale
+        enriched_source["locale_rewritten_for_evaluation"] = locale_rewritten
+        enriched_source["original_canonical_url"] = original_canonical_url
+
         page_record, cache_hit = fetch_or_get_cached(
-            url,
+            evaluation_url,
             cache=cache,
             timeout=timeout,
             user_agent=user_agent,
@@ -484,12 +555,39 @@ def enrich_record(
         else:
             stats["fetch_errors"] += 1
 
+        fallback_to_original = False
+        attempted_evaluation_url = None
+        if (
+            page_record.get("status") != "ok"
+            and locale_rewritten
+            and original_canonical_url != evaluation_url
+        ):
+            fallback_to_original = True
+            attempted_evaluation_url = evaluation_url
+            stats["locale_fallbacks_to_original"] += 1
+            page_record, cache_hit = fetch_or_get_cached(
+                original_canonical_url,
+                cache=cache,
+                timeout=timeout,
+                user_agent=user_agent,
+                refresh=refresh,
+                sleep_seconds=sleep_seconds,
+            )
+            if cache_hit:
+                stats["cache_hits"] += 1
+            else:
+                stats["fetched"] += 1
+            if page_record.get("status") == "ok":
+                stats["fetch_ok"] += 1
+            else:
+                stats["fetch_errors"] += 1
+
         excerpt = build_excerpt(
             page_record,
             query=processed.get("query"),
             response=processed.get("response"),
             source_title=source.get("title"),
-            source_url=url,
+            source_url=page_record.get("url") or evaluation_url,
             max_chars=max_excerpt_chars,
         )
         if excerpt:
@@ -500,6 +598,12 @@ def enrich_record(
             page_record,
             excerpt=excerpt,
             strategy="intro_plus_keyword_overlap",
+            original_canonical_url=original_canonical_url,
+            evaluation_url=evaluation_url,
+            source_locale=source_locale,
+            locale_rewritten_for_evaluation=locale_rewritten,
+            evaluation_fetch_fallback_to_original=fallback_to_original,
+            attempted_evaluation_url=attempted_evaluation_url,
         )
         enriched_sources.append(enriched_source)
 
