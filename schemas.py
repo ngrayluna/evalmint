@@ -1,5 +1,5 @@
 from enum import Enum
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class Difficulty(str, Enum):
@@ -92,6 +92,23 @@ class ClaimSupport(BaseModel):
         ),
     )
 
+    @model_validator(mode="after")
+    def validate_claim_counts(self):
+        classified_claims = (
+            self.supported_claims
+            + self.unsupported_claims
+            + self.contradicted_claims
+            + self.unverifiable_claims
+        )
+
+        if classified_claims > self.total_factual_claims:
+            raise ValueError(
+                "supported + unsupported + contradicted + unverifiable "
+                "cannot exceed total_factual_claims"
+            )
+
+        return self    
+
 
 class LinkAssessment(BaseModel):
     suggested_link_count: int = Field(
@@ -125,6 +142,22 @@ class LinkAssessment(BaseModel):
             "supporting doc."
         ),
     )
+
+    @model_validator(mode="after")
+    def validate_link_counts(self):
+        classified_links = (
+            self.relevant_link_count
+            + self.irrelevant_link_count
+            + self.malformed_or_dead_link_count
+        )
+
+        if classified_links > self.suggested_link_count:
+            raise ValueError(
+                "relevant + irrelevant + malformed_or_dead "
+                "cannot exceed suggested_link_count"
+            )
+
+        return self    
 
 
 class SourceUrlValidity(BaseModel):
@@ -161,6 +194,30 @@ class SourceUrlValidity(BaseModel):
         ),
     )
 
+    @model_validator(mode="after")
+    def validate_source_url_counts(self):
+        raw_classified = (
+            self.valid_source_url_count
+            + self.malformed_source_url_count
+        )
+
+        if raw_classified > self.source_url_count:
+            raise ValueError(
+                "valid_source_url_count + malformed_source_url_count "
+                "cannot exceed source_url_count"
+            )
+
+        if self.partial_source_url_count > self.source_url_count:
+            raise ValueError(
+                "partial_source_url_count cannot exceed source_url_count"
+            )
+
+        if self.canonicalization_failed_count > self.partial_source_url_count:
+            raise ValueError(
+                "canonicalization_failed_count cannot exceed partial_source_url_count"
+            )
+
+        return self
 
 class BinaryFlags(BaseModel):
     hallucinated_or_unsupported_claim: bool = Field(
