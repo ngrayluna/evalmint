@@ -73,6 +73,19 @@ BLOCK_TAGS = {
     "ul",
 }
 WORD_RE = re.compile(r"[a-zA-Z0-9_.$:/-]+")
+BOILERPLATE_LINES = {
+    "/llms.txt",
+    "Assistant",
+    "Documentation Index",
+    "Fetch the complete documentation index at:",
+    "No",
+    "Raise issue",
+    "Responses are generated using AI and may contain mistakes.",
+    "Skip to main content",
+    "Suggest edits",
+    "Was this page helpful?",
+    "Yes",
+}
 STOPWORDS = {
     "about",
     "after",
@@ -182,12 +195,18 @@ def normalize_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
+def is_boilerplate_line(line: str) -> bool:
+    return normalize_whitespace(line) in BOILERPLATE_LINES
+
+
 def normalize_text(text: str) -> str:
     lines = [normalize_whitespace(line) for line in text.splitlines()]
     paragraphs: list[str] = []
     previous = ""
     for line in lines:
         if not line:
+            continue
+        if is_boilerplate_line(line):
             continue
         if line == previous:
             continue
