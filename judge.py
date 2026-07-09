@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from pydantic import BaseModel, Field
+from pydantic_ai import Agent
 
 from schemas import DocumentationJudgeOutput
 from tools.process_urls import process_record
@@ -24,6 +25,7 @@ from tools.process_urls import process_record
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_SUBSET_PATH = PROJECT_ROOT / "subset_dataset.json"
 DEFAULT_SYSTEM_PROMPT_PATH = PROJECT_ROOT / "prompts" / "judge_system.md"
+DEFAULT_MODEL = "openai:gpt-4o"
 
 
 class JudgeSource(BaseModel):
@@ -179,18 +181,7 @@ def load_system_prompt(path: Path = DEFAULT_SYSTEM_PROMPT_PATH) -> str:
 
 
 def create_judge_agent(model: str):
-    """Create a PydanticAI agent when pydantic_ai is installed.
-
-    This is intentionally not used by the default preview path, so input-shape
-    testing does not require API credentials or the PydanticAI dependency.
-    """
-    try:
-        from pydantic_ai import Agent
-    except ImportError as exc:
-        raise RuntimeError(
-            "pydantic_ai is not installed. Install it before using --run-llm."
-        ) from exc
-
+    """Create the PydanticAI judge agent."""
     return Agent(
         model,
         output_type=DocumentationJudgeOutput,
@@ -203,6 +194,48 @@ async def judge_one_record(model: str, judge_input: DocumentationJudgeInput) -> 
     agent = create_judge_agent(model)
     result = await agent.run(build_user_message(judge_input))
     return result.output
+
+
+def judge_one_record_sync(model: str, judge_input: DocumentationJudgeInput) -> DocumentationJudgeOutput:
+    """Run the LLM judge synchronously for one record and return validated output."""
+    agent = create_judge_agent(model)
+    result = agent.run_sync(build_user_message(judge_input))
+    return result.output
+
+
+def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as file:
+        for row in rows:
+            file.write(json.dumps(row, ensure_ascii=False, sort_keys=True))
+            file.write("\n")
+
+
+def run_llm_judge(
+    records: list[dict[str, Any]],
+    *,
+    model: str,
+    limit: int,
+    output_path: Path | None,
+) -> list[DocumentationJudgeOutput]:
+    """Run the judge over records one at a time."""
+    judgments: list[DocumentationJudgeOutput] = []
+
+    for index, judge_input in enumerate(iter_judge_inputs(records)):
+        if index >= limit:
+            break
+
+        judgment = judge_one_record_sync(model, judge_input)
+        judgments.append(judgment)
+        print(json.dumps(judgment.model_dump(mode="json"), ensure_ascii=False, sort_keys=True))
+
+    if output_path is not None:
+        write_jsonl(
+            output_path,
+            [judgment.model_dump(mode="json") for judgment in judgments],
+        )
+
+    return judgments
 
 
 def parse_args() -> argparse.Namespace:
@@ -229,6 +262,25 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Print the expected DocumentationJudgeOutput JSON schema.",
     )
+    parser.add_argument(
+        "--run-llm",
+        action="store_true",
+        help="Call the PydanticAI judge instead of only previewing judge inputs.",
+    )
+    parser.add_argument(
+        "--model",
+        default=DEFAULT_MODEL,
+        help=(
+            "PydanticAI model string for --run-llm. Defaults to "
+            f"{DEFAULT_MODEL}. Use openai:gpt-4 if you want that exact model."
+        ),
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional JSONL path for validated judge outputs from --run-llm.",
+    )
     return parser.parse_args()
 
 
@@ -240,6 +292,15 @@ def main() -> None:
         return
 
     records = load_records(args.dataset)
+    if args.run_llm:
+        run_llm_judge(
+            records,
+            model=args.model,
+            limit=args.limit,
+            output_path=args.output,
+        )
+        return
+
     for index, judge_input in enumerate(iter_judge_inputs(records)):
         if index >= args.limit:
             break
