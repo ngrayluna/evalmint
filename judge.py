@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import traceback
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -242,29 +243,101 @@ def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
             file.write("\n")
 
 
+def append_jsonl(path: Path, row: dict[str, Any]) -> None:
+    """Append one JSON object and flush it so completed evals survive crashes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(row, ensure_ascii=False, sort_keys=True))
+        file.write("\n")
+        file.flush()
+
+
+def load_completed_ids(path: Path | None) -> set[str]:
+    """Load successfully judged IDs from an existing JSONL output file."""
+    completed: set[str] = set()
+    if path is None or not path.exists():
+        return completed
+
+    with path.open(encoding="utf-8") as file:
+        for line in file:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            unique_id = row.get("unique_id")
+            if isinstance(unique_id, str):
+                completed.add(unique_id)
+
+    return completed
+
+
 def run_llm_judge(
     records: list[dict[str, Any]],
     *,
     model: str,
     limit: int,
     output_path: Path | None,
+    errors_output_path: Path | None,
+    resume: bool,
+    continue_on_error: bool,
 ) -> list[DocumentationJudgeOutput]:
     """Run the judge over records one at a time."""
     judgments: list[DocumentationJudgeOutput] = []
+    completed_ids = load_completed_ids(output_path) if resume else set()
+
+    if output_path is not None and not resume:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text("", encoding="utf-8")
+
+    if errors_output_path is not None and not resume:
+        errors_output_path.parent.mkdir(parents=True, exist_ok=True)
+        errors_output_path.write_text("", encoding="utf-8")
 
     for index, judge_input in enumerate(iter_judge_inputs(records)):
         if index >= limit:
             break
 
-        judgment = judge_one_record_sync(model, judge_input)
-        judgments.append(judgment)
-        print(json.dumps(judgment.model_dump(mode="json"), ensure_ascii=False, sort_keys=True))
+        if judge_input.unique_id in completed_ids:
+            print(
+                json.dumps(
+                    {
+                        "event": "skip_completed",
+                        "index": index,
+                        "unique_id": judge_input.unique_id,
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+            continue
 
-    if output_path is not None:
-        write_jsonl(
-            output_path,
-            [judgment.model_dump(mode="json") for judgment in judgments],
-        )
+        try:
+            judgment = judge_one_record_sync(model, judge_input)
+        except Exception as error:
+            error_row = {
+                "event": "judge_error",
+                "index": index,
+                "unique_id": judge_input.unique_id,
+                "query": judge_input.query,
+                "error_type": type(error).__name__,
+                "error": str(error),
+                "traceback": traceback.format_exc(),
+            }
+            if errors_output_path is not None:
+                append_jsonl(errors_output_path, error_row)
+            print(json.dumps(error_row, ensure_ascii=False, sort_keys=True))
+            if continue_on_error:
+                continue
+            raise
+
+        judgment_row = judgment.model_dump(mode="json")
+        judgments.append(judgment)
+        if output_path is not None:
+            append_jsonl(output_path, judgment_row)
+        print(json.dumps(judgment_row, ensure_ascii=False, sort_keys=True))
 
     return judgments
 
@@ -312,6 +385,25 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional JSONL path for validated judge outputs from --run-llm.",
     )
+    parser.add_argument(
+        "--errors-output",
+        type=Path,
+        default=None,
+        help=(
+            "Optional JSONL path for per-record judge failures. Defaults to "
+            "<output_stem>_errors.jsonl when --output is provided."
+        ),
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip records whose unique_id already appears in --output.",
+    )
+    parser.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help="Log per-record judge failures and continue with later records.",
+    )
     return parser.parse_args()
 
 
@@ -324,11 +416,18 @@ def main() -> None:
 
     records = load_records(args.dataset)
     if args.run_llm:
+        errors_output = args.errors_output
+        if errors_output is None and args.output is not None:
+            errors_output = args.output.with_name(f"{args.output.stem}_errors.jsonl")
+
         run_llm_judge(
             records,
             model=args.model,
             limit=args.limit,
             output_path=args.output,
+            errors_output_path=errors_output,
+            resume=args.resume,
+            continue_on_error=args.continue_on_error,
         )
         return
 
