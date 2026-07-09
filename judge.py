@@ -45,6 +45,33 @@ class JudgeSource(BaseModel):
         default=None,
         description="The source URL normalized for deduping and comparison.",
     )
+    evaluation_url: str | None = Field(
+        default=None,
+        description=(
+            "The URL actually fetched for evaluation evidence. For localized docs, "
+            "this may be the English equivalent of the original source URL."
+        ),
+    )
+    source_locale: str | None = Field(
+        default=None,
+        description=(
+            "Locale inferred from the original source URL, such as en, ja, ko, or fr."
+        ),
+    )
+    locale_rewritten_for_evaluation: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the original localized source URL was rewritten to an English "
+            "evaluation URL before fetching page text."
+        ),
+    )
+    original_canonical_url: str | None = Field(
+        default=None,
+        description=(
+            "The canonicalized user-facing source URL before any locale rewrite for "
+            "evaluation."
+        ),
+    )
     content_excerpt: str | None = Field(
         default=None,
         description=(
@@ -132,6 +159,10 @@ def build_judge_input(record: dict[str, Any]) -> DocumentationJudgeInput:
             raw_url=source.get("raw_url") or source.get("url"),
             canonical_url=source.get("canonical_url"),
             normalized_url=source.get("normalized_url"),
+            evaluation_url=source.get("evaluation_url"),
+            source_locale=source.get("source_locale"),
+            locale_rewritten_for_evaluation=source.get("locale_rewritten_for_evaluation"),
+            original_canonical_url=source.get("original_canonical_url"),
             content_excerpt=source.get("content_excerpt") or source.get("excerpt"),
         )
         for source in processed.get("normalized_sources", [])
