@@ -1,0 +1,252 @@
+"""Build and preview one-record-at-a-time inputs for the LLM judge.
+
+The default command does not call an LLM. It loads records from
+`subset_dataset.json`, applies URL preprocessing if needed, and prints the JSON
+payload that should be sent as the judge's user message.
+
+Example:
+    python judge.py --preview --limit 1
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Iterator
+
+from pydantic import BaseModel, Field
+
+from schemas import DocumentationJudgeOutput
+from tools.process_urls import process_record
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+DEFAULT_SUBSET_PATH = PROJECT_ROOT / "subset_dataset.json"
+DEFAULT_SYSTEM_PROMPT_PATH = PROJECT_ROOT / "prompts" / "judge_system.md"
+
+
+class JudgeSource(BaseModel):
+    title: str | None = Field(
+        default=None,
+        description="Human-readable title of the source document, if available.",
+    )
+    raw_url: str | None = Field(
+        default=None,
+        description="The original source URL or partial URL from the dataset.",
+    )
+    canonical_url: str | None = Field(
+        default=None,
+        description="The source URL after canonicalizing partial docs paths.",
+    )
+    normalized_url: str | None = Field(
+        default=None,
+        description="The source URL normalized for deduping and comparison.",
+    )
+    content_excerpt: str | None = Field(
+        default=None,
+        description=(
+            "Optional retrieved source text shown to the support bot. This may "
+            "be absent in the current subset."
+        ),
+    )
+
+
+class JudgeResponseLink(BaseModel):
+    raw_url: str | None = Field(
+        default=None,
+        description="The link exactly as it appeared in the bot response.",
+    )
+    canonical_url: str | None = Field(
+        default=None,
+        description="The response link after canonicalizing partial docs paths.",
+    )
+    normalized_url: str | None = Field(
+        default=None,
+        description="The response link normalized for deduping and comparison.",
+    )
+
+
+class DocumentationJudgeInput(BaseModel):
+    unique_id: str = Field(description="Unique ID of the answer record.")
+    timestamp: str | None = Field(
+        default=None,
+        description="Timestamp of the original support interaction.",
+    )
+    query: str = Field(description="The user's question.")
+    response: str = Field(description="The support bot's answer to evaluate.")
+    queryCategory: str | None = Field(
+        default=None,
+        description="Existing query category label from the dataset.",
+    )
+    sources: list[JudgeSource] = Field(
+        description="Documentation sources the support bot used, after URL normalization.",
+    )
+    response_links: list[JudgeResponseLink] = Field(
+        description="Documentation links extracted from the support bot response.",
+    )
+    source_url_validity: dict[str, int] = Field(
+        description="Code-computed URL hygiene metrics for the supplied sources.",
+    )
+    response_link_source_match: str = Field(
+        description=(
+            "Code-computed relationship between response links and supplied "
+            "sources after URL canonicalization."
+        ),
+    )
+
+
+def load_records(path: Path) -> list[dict[str, Any]]:
+    """Load a JSON array of records from the subset dataset."""
+    with path.open(encoding="utf-8") as file:
+        data = json.load(file)
+
+    if not isinstance(data, list):
+        raise ValueError(f"Expected {path} to contain a JSON array.")
+
+    return data
+
+
+def ensure_url_processed(record: dict[str, Any]) -> dict[str, Any]:
+    """Return a record with normalized URL fields present."""
+    required_fields = {
+        "normalized_sources",
+        "response_links",
+        "source_url_validity",
+        "response_link_source_match",
+    }
+    if required_fields.issubset(record):
+        return record
+    return process_record(record)
+
+
+def build_judge_input(record: dict[str, Any]) -> DocumentationJudgeInput:
+    """Build the exact per-record payload to send to the LLM judge."""
+    processed = ensure_url_processed(record)
+
+    sources = [
+        JudgeSource(
+            title=source.get("title"),
+            raw_url=source.get("raw_url") or source.get("url"),
+            canonical_url=source.get("canonical_url"),
+            normalized_url=source.get("normalized_url"),
+            content_excerpt=source.get("content_excerpt") or source.get("excerpt"),
+        )
+        for source in processed.get("normalized_sources", [])
+    ]
+
+    response_links = [
+        JudgeResponseLink(
+            raw_url=link.get("raw_url"),
+            canonical_url=link.get("canonical_url"),
+            normalized_url=link.get("normalized_url"),
+        )
+        for link in processed.get("response_links", [])
+    ]
+
+    return DocumentationJudgeInput(
+        unique_id=processed["unique_id"],
+        timestamp=processed.get("timestamp"),
+        query=processed["query"],
+        response=processed["response"],
+        queryCategory=processed.get("queryCategory"),
+        sources=sources,
+        response_links=response_links,
+        source_url_validity=processed["source_url_validity"],
+        response_link_source_match=processed["response_link_source_match"],
+    )
+
+
+def iter_judge_inputs(records: list[dict[str, Any]]) -> Iterator[DocumentationJudgeInput]:
+    """Yield DocumentationJudgeInput objects for each record."""
+    for record in records:
+        yield build_judge_input(record)
+
+
+def build_user_message(judge_input: DocumentationJudgeInput) -> str:
+    """Serialize the judge input as the user message for the LLM judge."""
+    payload = judge_input.model_dump(mode="json", exclude_none=True)
+    return (
+        "Evaluate this documentation-agent answer. Return only a structured "
+        "DocumentationJudgeOutput object matching the provided Pydantic schema.\n\n"
+        "Do not use resolutionStatus; it has intentionally been omitted.\n\n"
+        f"{json.dumps(payload, ensure_ascii=False, indent=2)}"
+    )
+
+
+def load_system_prompt(path: Path = DEFAULT_SYSTEM_PROMPT_PATH) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def create_judge_agent(model: str):
+    """Create a PydanticAI agent when pydantic_ai is installed.
+
+    This is intentionally not used by the default preview path, so input-shape
+    testing does not require API credentials or the PydanticAI dependency.
+    """
+    try:
+        from pydantic_ai import Agent
+    except ImportError as exc:
+        raise RuntimeError(
+            "pydantic_ai is not installed. Install it before using --run-llm."
+        ) from exc
+
+    return Agent(
+        model,
+        output_type=DocumentationJudgeOutput,
+        system_prompt=load_system_prompt(),
+    )
+
+
+async def judge_one_record(model: str, judge_input: DocumentationJudgeInput) -> DocumentationJudgeOutput:
+    """Run the LLM judge for one record and return validated output."""
+    agent = create_judge_agent(model)
+    result = await agent.run(build_user_message(judge_input))
+    return result.output
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        default=DEFAULT_SUBSET_PATH,
+        help="Path to a JSON array of records to evaluate.",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=1,
+        help="Number of records to preview.",
+    )
+    parser.add_argument(
+        "--preview",
+        action="store_true",
+        help="Print judge input user messages. This is the default behavior.",
+    )
+    parser.add_argument(
+        "--schema",
+        action="store_true",
+        help="Print the expected DocumentationJudgeOutput JSON schema.",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+
+    if args.schema:
+        print(json.dumps(DocumentationJudgeOutput.model_json_schema(), indent=2))
+        return
+
+    records = load_records(args.dataset)
+    for index, judge_input in enumerate(iter_judge_inputs(records)):
+        if index >= args.limit:
+            break
+        print(build_user_message(judge_input))
+        if index < args.limit - 1:
+            print("\n" + "=" * 80 + "\n")
+
+
+if __name__ == "__main__":
+    main()
